@@ -10,7 +10,7 @@ const pluginManifest = path.join(root, 'plugins', 'codex-tokens', '.codex-plugin
 const cli = JSON.parse(fs.readFileSync(cliPackage, 'utf8'));
 const plugin = JSON.parse(fs.readFileSync(pluginManifest, 'utf8'));
 const source = fs.readFileSync(installer, 'utf8');
-assert.strictEqual(plugin.version.split('+')[0], '0.1.3');
+assert.strictEqual(plugin.version.split('+')[0], '0.1.4');
 assert.strictEqual(cli.version, '1.0.0');
 assert(source.includes("process.platform === 'win32' ? 'npm.cmd' : 'npm'"));
 assert(source.includes("shell: process.platform === 'win32'"));

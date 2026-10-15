@@ -8,7 +8,7 @@
     "IA": {"mdavid": "Interne", "rhelard": "Interne"},
     "Lead": {"alefebvre": "Interne", "cmercatante": "Interne", "alimouzin": "Interne", "malbert": "Interne", "jfournier": "Interne", "nputod": "Prestataire"},
     "CALME": {"fbremand": "Interne", "mdiagne": "Interne", "gjourdain": "Prestataire", "vhua": "Prestataire", "larif": "Prestataire"},
-    "MERCURE": {"tbagland": "Interne", "mrambaud": "Interne", "olazaro": "Interne", "msalaun": "Prestataire", "agirodroux": "Prestataire", "fkhennouf": "Prestataire"},
+    "MERCURE": {"tbagland": "Interne", "mrambaud": "Interne", "olazaro": "Interne", "msalaun": "Prestataire", "agirodroux": "Prestataire", "fkhennouf": "Prestataire", "asapin" : "Prestataire"},
     "CONVENTIONNEMENT": {"jbriand": "Interne", "jtarquini": "Interne", "jgrafeuille": "Interne", "tbryer": "Prestataire", "jhardouineau": "Prestataire", "fmoriniere": "Prestataire"}
   },
   "aliases": {
@@ -46,6 +46,7 @@
 	  "Romain HELARD": "rhelard",
 	  "Téo BRYER": "tbryer",
 	  "Thibaud BAGLAND": "tbagland",
-	  "Vi Quang HUA": "vhua"
+	  "Vi Quang HUA": "vhua",
+	  "Arthur Sapin": "aspin"
 	}
 }

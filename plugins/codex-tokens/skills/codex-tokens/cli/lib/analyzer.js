@@ -5,6 +5,14 @@ const readline = require('readline');
 // Official Rate Card History
 const PRICING_HISTORY = require('./pricings.json');
 
+// @ai-assisted @risk:LOW : Modèles éligibles au multiplicateur Fast mode du rate card crédité.
+const FAST_MODE_MULTIPLIERS = {
+    'gpt-6.1-sol': 2.0,
+    'gpt-6-astra': 2.0,
+    'gpt-6-sol': 2.0,
+    'gpt-6-luna': 2.0
+};
+
 /**
  * Récupère les tarifs valides d'un modèle pour un jour donné (YYYY-MM-DD)
  */
@@ -272,9 +280,9 @@ async function runAnalysis(filesList, timeframeName, adminCosts = null) {
     console.log("\n" + "-".repeat(90));
     console.log("[FAST MODE ANALYSIS - DYNAMIC DETECTION]");
     console.log("By default, the Rate Card assumes Standard billing tier (1.0x).");
-    console.log("If you run tasks in 'Fast Mode', OpenAI applies a multiplier to the credits:");
-    console.log("  - GPT-5.4 standard credits are multiplied by 2.0x");
-    console.log("  - GPT-5.5 standard credits are multiplied by 2.5x");
+    console.log("If you run tasks in 'Fast Mode', OpenAI applies a 2.0x multiplier to credits for:");
+    console.log("  - GPT-6.1 Sol, GPT-6 Astra, GPT-6 Sol, and GPT-6 Luna");
+    console.log("Ultrafast GPT-6 Astra is 6.0x, but cannot be inferred from token logs alone.");
 
     let totalAddedCredits = 0.0;
 
@@ -294,7 +302,14 @@ async function runAnalysis(filesList, timeframeName, adminCosts = null) {
                 console.log(`   Target billing: ${targetBilling.toFixed(2)} credits | Standard cost: ${dayStdSum.toFixed(2)} credits | Diff to explain: ${targetDiff > 0 ? '+' : ''}${targetDiff.toFixed(2)}`);
 
                 // Subset-sum DP solver
-                const roundedFiles = dayFiles.map((f, idx) => ({ idx, name: f.name, val: Math.round(f.credits_std * 10) / 10 }));
+                const roundedFiles = dayFiles
+                    .map((f, idx) => ({
+                        idx,
+                        name: f.name,
+                        multiplier: FAST_MODE_MULTIPLIERS[f.model] || 1.0,
+                        val: Math.round(f.credits_std * ((FAST_MODE_MULTIPLIERS[f.model] || 1.0) - 1.0) * 10) / 10
+                    }))
+                    .filter(f => f.val > 0);
                 const targetRounded = Math.round(targetDiff * 10) / 10;
 
                 let dp = { 0.0: [] };
@@ -326,11 +341,12 @@ async function runAnalysis(filesList, timeframeName, adminCosts = null) {
 
                 if (minDiff < 5.0 && closestKey !== null) {
                     const fastIndices = dp[closestKey];
-                    console.log(`   Successfully identified ${fastIndices.length} session(s) as having Fast Mode active (2.0x):`);
+                    console.log(`   Successfully identified ${fastIndices.length} session(s) as having eligible Fast Mode active:`);
                     for (const idx of fastIndices) {
                         const f = dayFiles[idx];
-                        console.log(`     - ${f.name} (Standard: ${f.credits_std.toFixed(2)} -> Fast: ${(f.credits_std * 2).toFixed(2)})`);
-                        totalAddedCredits += f.credits_std;
+                        const multiplier = FAST_MODE_MULTIPLIERS[f.model] || 1.0;
+                        console.log(`     - ${f.name} [${f.model}] (Standard: ${f.credits_std.toFixed(2)} -> Fast: ${(f.credits_std * multiplier).toFixed(2)})`);
+                        totalAddedCredits += f.credits_std * (multiplier - 1.0);
                     }
                 } else {
                     console.log(`   [Error] Could not find a mathematically plausible combination of Fast Mode sessions to explain this difference.`);

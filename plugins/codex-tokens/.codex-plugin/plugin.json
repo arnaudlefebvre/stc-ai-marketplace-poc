@@ -1,7 +1,7 @@
 {
   "name": "codex-tokens",
-  "version": "0.1.3+codex.20260910105720",
-  "description": "Analyze Codex session token usage and estimate OpenAI credit consumption using the bundled codex-tokens CLI.",
+  "version": "0.1.4+codex.20261015",
+  "description": "Analyze Codex token usage, credit consumption, current rate-card pricing, and eligible Fast Mode multipliers with the bundled CLI.",
   "author": {
     "name": "Santeclair - IA Guild"
   },
@@ -16,8 +16,8 @@
   "hooks": "./skills/codex-tokens/hooks.json",
   "interface": {
     "displayName": "Codex Tokens",
-    "shortDescription": "Analyze Codex token and credit consumption",
-    "longDescription": "Analyze current or historical Codex sessions, estimate token and credit consumption, and help investigate billing differences including Fast Mode usage.",
+    "shortDescription": "Analyze Codex tokens, credits, and Fast Mode",
+    "longDescription": "Analyze current or historical Codex sessions, estimate token and credit consumption from the current rate card, and investigate billing differences including eligible Fast Mode multipliers.",
     "developerName": "Santeclair - IA Guild",
     "category": "Developer Tools",
     "capabilities": [
@@ -26,9 +26,9 @@
       "Execute"
     ],
     "defaultPrompt": [
-      "Analyze the token cost of my current Codex session.",
-      "Show my Codex consumption for this week.",
-      "Help me understand a Codex billing discrepancy."
+      "Analyze token, credit, and Fast Mode consumption for my current Codex session.",
+      "Show my Codex rate-card consumption for this week.",
+      "Help me investigate a Codex billing discrepancy involving Fast Mode."
     ]
   }
 }

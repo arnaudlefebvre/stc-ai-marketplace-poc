@@ -1,7 +1,7 @@
 {
   "name": "consolidate-jira-absences",
-  "version": "0.1.0",
-  "description": "Analyze Jira absence exports and produce manager-ready staffing, coverage and continuity reports with explicit assumptions and data-quality notes.",
+  "version": "0.1.1",
+  "description": "Analyze Jira absence exports or Jira data and produce manager-ready staffing, coverage, and continuity reports with explicit assumptions and data-quality notes.",
   "author": {
     "name": "Santeclair - IA Guild"
   },
@@ -16,8 +16,8 @@
   "skills": "./skills/",
   "interface": {
     "displayName": "Consolidate Jira Absences",
-    "shortDescription": "Consolidate Jira absence planning",
-    "longDescription": "Analyze Jira absence exports and produce manager-ready staffing, coverage and continuity reports with explicit assumptions and data-quality notes.",
+    "shortDescription": "Consolidate Jira absences into coverage reports",
+    "longDescription": "Analyze Jira CSV exports or Jira data and produce manager-ready staffing, coverage, and continuity reports with explicit assumptions, data-quality notes, and unknown-person handling.",
     "developerName": "Santeclair - IA Guild",
     "category": "Developer Tools",
     "capabilities": [
@@ -25,7 +25,7 @@
       "Read"
     ],
     "defaultPrompt": [
-      "Utilise $consolidate-jira-absences pour analyser un CSV Jira de conges et produire une consolidation manageriale."
+      "Use $consolidate-jira-absences to analyze a Jira CSV or Jira data and produce a manager-ready staffing and coverage report."
     ]
   }
 }
