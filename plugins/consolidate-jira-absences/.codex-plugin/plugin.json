@@ -1,6 +1,6 @@
 {
   "name": "consolidate-jira-absences",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Analyze Jira absence exports or Jira data and produce manager-ready staffing, coverage, and continuity reports with explicit assumptions and data-quality notes.",
   "author": {
     "name": "Santeclair - IA Guild"
