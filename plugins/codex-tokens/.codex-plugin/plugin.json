@@ -1,6 +1,6 @@
 {
   "name": "codex-tokens",
-  "version": "0.1.4+codex.20261015",
+  "version": "0.1.5+codex.20261211",
   "description": "Analyze Codex token usage, credit consumption, current rate-card pricing, and eligible Fast Mode multipliers with the bundled CLI.",
   "author": {
     "name": "Santeclair - IA Guild"

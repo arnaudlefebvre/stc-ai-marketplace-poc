@@ -6,19 +6,15 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { getJsonlFiles, getFileDay, processFile, runAnalysis, getTotalsForFiles } = require('../lib/analyzer');
+const { getJsonlFiles, formatDate, processFile, runAnalysis, getTotalsForFiles } = require('../lib/analyzer');
 
 // Default Sessions Directory
 const DEFAULT_SESSIONS_DIR = path.join(os.homedir(), '.codex', 'sessions');
 
-/**
- * Format Date as YYYY-MM-DD in local time
- */
-function formatDate(date) {
-    const yyyy = date.getFullYear();
-    const mm = String(date.getMonth() + 1).padStart(2, '0');
-    const dd = String(date.getDate()).padStart(2, '0');
-    return `${yyyy}-${mm}-${dd}`;
+// @ai-assisted @risk:LOW — Hook and brief reports distinguish free usage from a missing rate.
+function formatCredits(stats) {
+    const amount = stats.credits.toFixed(2) + ' crédits au tarif Standard';
+    return stats.unpricedTurns ? amount + ' (partiel, ' + stats.unpricedTurns + ' appel(s) sans tarif)' : amount;
 }
 
 /**
@@ -31,6 +27,7 @@ async function main() {
     let command = "current"; // Default command is "current"
     let commandArgs = [];
     let adminCostsArg = null;
+    let businessSeat = false;
     let sessionsDir = DEFAULT_SESSIONS_DIR;
     let hookMode = false;
     let hookEventName = null;
@@ -45,6 +42,8 @@ async function main() {
                 hookEventName = args[i+1];
                 i++;
             }
+        } else if (arg === '--business-seat') {
+            businessSeat = true;
         } else if (arg === '--cli') {
             cliBriefMode = true;
         } else if (arg === '-a' || arg === '--admin-costs') {
@@ -102,7 +101,7 @@ async function main() {
         let message = "";
         if (hookEventName === "Stop") {
             // For Stop event, display ONLY current session statistics to keep it fast and uncluttered
-            message = `Consommation session : ${sessionStats.tokens.toLocaleString()} tokens, ${sessionStats.credits.toFixed(2)} crédits. Utilisez la commande codex-tokens dans votre terminal ou le skill $codex-tokens pour plus d'infos.`;
+            message = `Consommation session : ${sessionStats.tokens.toLocaleString()} tokens, ${formatCredits(sessionStats)}. Utilisez la commande codex-tokens dans votre terminal ou le skill $codex-tokens pour plus d'infos.`;
         } else {
             // 2. Week: filter and get totals
             const today = new Date();
@@ -112,22 +111,14 @@ async function main() {
             const monday = new Date(today);
             monday.setDate(today.getDate() - diffToMonday);
             const startOfWeek = formatDate(monday);
-            const weekFiles = allFiles.filter(f => {
-                const fileDay = getFileDay(f.path, f.mtimeMs);
-                return fileDay >= startOfWeek && fileDay <= todayStr;
-            });
-            const weekStats = await getTotalsForFiles(weekFiles);
+            const weekStats = await getTotalsForFiles(allFiles, { start: startOfWeek, end: todayStr });
 
             // 3. Month: filter and get totals
             const startOfMonth = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-01`;
-            const monthFiles = allFiles.filter(f => {
-                const fileDay = getFileDay(f.path, f.mtimeMs);
-                return fileDay >= startOfMonth && fileDay <= todayStr;
-            });
-            const monthStats = await getTotalsForFiles(monthFiles);
+            const monthStats = await getTotalsForFiles(allFiles, { start: startOfMonth, end: todayStr });
 
             // Formulate the beautiful, clean single line message!
-            message = `session : ${sessionStats.tokens.toLocaleString()} tokens, ${sessionStats.credits.toFixed(2)} crédits | cette semaine : ${weekStats.tokens.toLocaleString()} tokens, ${weekStats.credits.toFixed(2)} crédits | ce mois-ci : ${monthStats.tokens.toLocaleString()} tokens, ${monthStats.credits.toFixed(2)} crédits. Utilisez la commande codex-tokens dans votre terminal ou le skill $codex-tokens pour plus d'infos.`;
+            message = `session : ${sessionStats.tokens.toLocaleString()} tokens, ${formatCredits(sessionStats)} | cette semaine : ${weekStats.tokens.toLocaleString()} tokens, ${formatCredits(weekStats)} | ce mois-ci : ${monthStats.tokens.toLocaleString()} tokens, ${formatCredits(monthStats)}. Utilisez la commande codex-tokens dans votre terminal ou le skill $codex-tokens pour plus d'infos.`;
         }
 
         if (cliBriefMode) {
@@ -196,9 +187,6 @@ async function main() {
                     adminCosts = JSON.parse(fileContent);
                     console.log("Loaded admin billing totals from local 'admin_costs.json' file.");
                 } catch (err) {}
-            } else {
-                // Out of the box fallback for June 3rd
-                adminCosts = { "2026-06-03": 3233.80 };
             }
         }
 
@@ -236,7 +224,7 @@ async function main() {
                     }
                 }
                 
-                await runAnalysis([sessionToAnalyze], `Active Session (${sessionToAnalyze.name})`, adminCosts);
+                await runAnalysis([sessionToAnalyze], `Active Session (${sessionToAnalyze.name})`, adminCosts, { businessSeat });
                 break;
             }
 
@@ -248,31 +236,22 @@ async function main() {
                 monday.setDate(today.getDate() - diffToMonday);
                 const startOfWeek = formatDate(monday);
                 
-                const filtered = allFiles.filter(f => {
-                    const fileDay = getFileDay(f.path, f.mtimeMs);
-                    return fileDay >= startOfWeek && fileDay <= todayStr;
-                });
-                await runAnalysis(filtered, `Current Week (${startOfWeek} to ${todayStr})`, adminCosts);
+                const period = { start: startOfWeek, end: todayStr };
+                await runAnalysis(allFiles, `Current Week (${startOfWeek} to ${todayStr})`, adminCosts, { businessSeat, period });
                 break;
             }
 
             case 'month': {
                 const startOfMonth = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-01`;
-                const filtered = allFiles.filter(f => {
-                    const fileDay = getFileDay(f.path, f.mtimeMs);
-                    return fileDay >= startOfMonth && fileDay <= todayStr;
-                });
-                await runAnalysis(filtered, `Current Month (${startOfMonth} to ${todayStr})`, adminCosts);
+                const period = { start: startOfMonth, end: todayStr };
+                await runAnalysis(allFiles, `Current Month (${startOfMonth} to ${todayStr})`, adminCosts, { businessSeat, period });
                 break;
             }
 
             case 'year': {
                 const startOfYear = `${today.getFullYear()}-01-01`;
-                const filtered = allFiles.filter(f => {
-                    const fileDay = getFileDay(f.path, f.mtimeMs);
-                    return fileDay >= startOfYear && fileDay <= todayStr;
-                });
-                await runAnalysis(filtered, `Current Year (${startOfYear} to ${todayStr})`, adminCosts);
+                const period = { start: startOfYear, end: todayStr };
+                await runAnalysis(allFiles, `Current Year (${startOfYear} to ${todayStr})`, adminCosts, { businessSeat, period });
                 break;
             }
 
@@ -286,11 +265,8 @@ async function main() {
                     process.exit(1);
                 }
 
-                const filtered = allFiles.filter(f => {
-                    const fileDay = getFileDay(f.path, f.mtimeMs);
-                    return fileDay >= start && fileDay <= end;
-                });
-                await runAnalysis(filtered, `Custom Range (${start} to ${end})`, adminCosts);
+                const period = { start, end };
+                await runAnalysis(allFiles, `Custom Range (${start} to ${end})`, adminCosts, { businessSeat, period });
                 break;
             }
 
@@ -333,9 +309,10 @@ Available Commands:
   codex-tokens range <S> <E>     Analyzes usage between Start date <S> and End date <E> (YYYY-MM-DD).
 
 Options:
-  -a, --admin-costs <arg>        Provide real daily OpenAI Admin credit costs to detect Fast Mode.
+  -a, --admin-costs <arg>        Provide daily Admin credit totals to estimate possible Fast surcharges.
                                  Can be a comma-separated list 'YYYY-MM-DD:credits,YYYY-MM-DD:credits'
                                  or a path to a JSON configuration file.
+  --business-seat                Apply the dated Business Standard/Premium Fast credit promotion.
   --cli                          Display only a brief, single-line summary of session, week, and month statistics.
   -h, --help                     Display this help manual.
 

@@ -5,31 +5,36 @@ const readline = require('readline');
 // Official Rate Card History
 const PRICING_HISTORY = require('./pricings.json');
 
-// @ai-assisted @risk:LOW : Modèles éligibles au multiplicateur Fast mode du rate card crédité.
-const FAST_MODE_MULTIPLIERS = {
-    'gpt-6.1-sol': 2.0,
-    'gpt-6-astra': 2.0,
-    'gpt-6-sol': 2.0,
-    'gpt-6-luna': 2.0
-};
+// @ai-assisted @risk:MED — Dated ChatGPT credit rates and model IDs found in Codex sessions.
+const MODEL_ALIASES = new Map([
+    ['gpt-daybreak-blue-latest', 'daybreak-blue'],
+    ['gpt-daybreak-red-latest', 'daybreak-red'],
+    ['gpt-5.5-cyber-preview', 'gpt-5.5-cyber'],
+    ['gpt-5.6-cyber', 'daybreak-red'],
+    ['gpt-5.5-rosalind-research', 'gpt-rosalind-research'],
+    ['gpt-5.5-rosalind-discovery', 'gpt-rosalind-discovery'],
+    ['gpt-6-rosalind-research', 'gpt-6-rosalind'],
+    ['gpt-image-2 (image)', 'gpt-image-2-image'],
+    ['gpt-image-2 (text)', 'gpt-image-2-text']
+]);
 
-/**
- * Récupère les tarifs valides d'un modèle pour un jour donné (YYYY-MM-DD)
- */
-function getRatesForModelAndDate(model, dayStr) {
-    const history = PRICING_HISTORY[model];
-    if (!history || !Array.isArray(history)) {
-        return { input: 0, cached: 0, output: 0 };
-    }
-    
-    // Recherche du tarif applicable à la date donnée (startDate <= dayStr <= endDate)
-    const rate = history.find(entry => {
-        const startOk = !entry.startDate || dayStr >= entry.startDate;
-        const endOk = !entry.endDate || dayStr <= entry.endDate;
-        return startOk && endOk;
-    });
-    
-    return rate ? { input: rate.input, cached: rate.cached, output: rate.output } : { input: 0, cached: 0, output: 0 };
+function getRatesForModelAndDate(model, day) {
+    const baseId = model.replace(/-\d{4}-\d{2}-\d{2}$/, '');
+    const history = PRICING_HISTORY[MODEL_ALIASES.get(baseId) || baseId];
+    if (!Array.isArray(history)) return null;
+
+    return history.find(rate => day >= rate.startDate && (!rate.endDate || day <= rate.endDate)) || null;
+}
+
+function standardCredits(delta, rates) {
+    if (!rates) return null;
+    const uncached = delta.input - delta.cached;
+    return (uncached * rates.input + delta.cached * rates.cached + delta.output * rates.output) / 1_000_000;
+}
+
+function fastPremium(credits, rates, day, businessSeat) {
+    if (businessSeat && day >= '2026-11-24' && day <= '2026-12-31') return 0;
+    return credits * ((rates.fastMultiplier || 1) - 1);
 }
 
 /**
@@ -58,27 +63,35 @@ function getJsonlFiles(dir) {
  * Resolves day (YYYY-MM-DD) from file path or modification time
  */
 function getFileDay(filePath, mtimeMs) {
-    // Attempt to extract YYYY-MM-DD from folder structure (.../2026/MM/DD/rollout-...)
-    const parts = filePath.split(path.sep);
-    for (let i = 0; i < parts.length; i++) {
-        if (parts[i] === '2025' || parts[i] === '2026') {
-            if (i + 2 < parts.length) {
-                return `${parts[i]}-${parts[i+1]}-${parts[i+2]}`;
-            }
-        }
-    }
-    // Fallback to mtime
-    const date = new Date(mtimeMs);
+    return getFolderDay(filePath) || formatDate(new Date(mtimeMs));
+}
+
+function getFolderDay(filePath) {
+    const datePath = filePath.match(/(?:^|[\\/])(\d{4})[\\/](\d{2})[\\/](\d{2})[\\/]/);
+    return datePath ? datePath.slice(1).join('-') : null;
+}
+
+function formatDate(date) {
     const yyyy = date.getFullYear();
     const mm = String(date.getMonth() + 1).padStart(2, '0');
     const dd = String(date.getDate()).padStart(2, '0');
     return `${yyyy}-${mm}-${dd}`;
 }
 
+function filesForPeriod(files, period) {
+    if (!period) return files;
+    return files.filter(file => {
+        const firstDay = getFolderDay(file.path);
+        if (!firstDay) return true; // A flat or imported file can contain older events than its mtime.
+        const modifiedDay = formatDate(new Date(file.mtimeMs));
+        return firstDay <= period.end && (firstDay >= period.start || modifiedDay >= period.start);
+    });
+}
+
 /**
  * Parses a single JSONL file line-by-line asynchronously
  */
-async function processFile(filePath, mtimeMs) {
+async function processFile(filePath, mtimeMs, period = null) {
     const fileStream = fs.createReadStream(filePath);
     const rl = readline.createInterface({
         input: fileStream,
@@ -105,7 +118,7 @@ async function processFile(filePath, mtimeMs) {
 
             if (etype === 'turn_context') {
                 const model = payload.model;
-                if (model) {
+                if (typeof model === 'string' && model) {
                     currentModel = model;
                 }
             } else if (etype === 'event_msg' && payload.type === 'token_count') {
@@ -125,9 +138,11 @@ async function processFile(filePath, mtimeMs) {
                         const deltaReasoning = currReasoning - prevReasoning;
                         const deltaTotal = currTotal - prevTotal;
 
+                        const timestamp = Date.parse(data.timestamp);
+                        const day = Number.isFinite(timestamp) ? formatDate(new Date(timestamp)) : dayStr;
                         deltas.push({
                             model: currentModel,
-                            day: dayStr,
+                            day,
                             input: deltaInput,
                             cached: deltaCached,
                             output: deltaOutput,
@@ -153,41 +168,35 @@ async function processFile(filePath, mtimeMs) {
         fileName: path.basename(filePath),
         day: dayStr,
         model: currentModel,
-        deltas: deltas
+        deltas: period ? deltas.filter(d => d.day >= period.start && d.day <= period.end) : deltas
     };
 }
 
 /**
  * Core Analyzer and Output Generator
  */
-async function runAnalysis(filesList, timeframeName, adminCosts = null) {
-    if (filesList.length === 0) {
-        console.log(`No session logs found for the timeframe: '${timeframeName}'.`);
-        return;
-    }
-
-    console.log(`Analyzing ${filesList.length} session file(s) for ${timeframeName}...`);
-
-    const modelStats = {};
-    const dayStats = {};
+async function runAnalysis(filesList, timeframeName, adminCosts = null, { businessSeat = false, period = null } = {}) {
+    const modelStats = Object.create(null);
     const fileStats = [];
+    let sessionsAnalyzed = 0;
+    let unpricedTurns = 0;
 
-    const initModel = () => ({ input: 0, cached: 0, output: 0, reasoning: 0, total: 0, turns: 0, credits: 0.0 });
-    const initDay = () => ({ input: 0, cached: 0, output: 0, total: 0, credits_standard: 0.0 });
-
-    for (const fileObj of filesList) {
-        const fileResult = await processFile(fileObj.path, fileObj.mtimeMs);
-        let fileCreditsStd = 0;
-        let fileTokensTot = 0;
-        let finalModel = fileResult.model;
+    for (const fileObj of filesForPeriod(filesList, period)) {
+        const fileResult = await processFile(fileObj.path, fileObj.mtimeMs, period);
+        if (period && !fileResult.deltas.length) continue;
+        sessionsAnalyzed++;
+        const fileDays = new Map();
 
         for (const d of fileResult.deltas) {
-            const model = d.model;
-            const day = d.day;
-
-            if (!modelStats[model]) modelStats[model] = initModel();
-            if (!dayStats[day]) dayStats[day] = initDay();
-
+            const { model, day } = d;
+            if (!modelStats[model]) {
+                modelStats[model] = { input: 0, cached: 0, output: 0, reasoning: 0, total: 0, turns: 0, credits: 0, unpriced: 0 };
+            }
+            if (!fileDays.has(day)) {
+                fileDays.set(day, { name: fileResult.fileName, day, models: new Set(), credits_std: 0, premium: 0, unpriced: false });
+            }
+            const fileDay = fileDays.get(day);
+            fileDay.models.add(model);
             modelStats[model].input += d.input;
             modelStats[model].cached += d.cached;
             modelStats[model].output += d.output;
@@ -196,36 +205,25 @@ async function runAnalysis(filesList, timeframeName, adminCosts = null) {
             modelStats[model].turns += 1;
 
             const rates = getRatesForModelAndDate(model, day);
-            const uncachedDelta = d.input - d.cached;
-            const deltaCredits = (
-                uncachedDelta * rates.input +
-                d.cached * rates.cached +
-                d.output * rates.output
-            ) / 1000000.0;
-
-            dayStats[day].input += d.input;
-            dayStats[day].cached += d.cached;
-            dayStats[day].output += d.output;
-            dayStats[day].total += d.total;
-            dayStats[day].credits_standard += deltaCredits;
-
-            modelStats[model].credits += deltaCredits;
-
-            fileCreditsStd += deltaCredits;
-            fileTokensTot += d.total;
-            finalModel = model;
+            const credits = standardCredits(d, rates);
+            if (credits === null) {
+                modelStats[model].unpriced++;
+                unpricedTurns++;
+                fileDay.unpriced = true;
+            } else {
+                modelStats[model].credits += credits;
+                fileDay.credits_std += credits;
+                fileDay.premium += fastPremium(credits, rates, day, businessSeat);
+            }
         }
-
-        if (fileTokensTot > 0) {
-            fileStats.push({
-                name: fileResult.fileName,
-                day: fileResult.day,
-                model: finalModel,
-                tokens: fileTokensTot,
-                credits_std: fileCreditsStd
-            });
-        }
+        fileStats.push(...fileDays.values());
     }
+
+    if (!sessionsAnalyzed) {
+        console.log(`No session logs found for the timeframe: '${timeframeName}'.`);
+        return;
+    }
+    console.log(`Analyzing ${sessionsAnalyzed} session file(s) for ${timeframeName}...`);
 
     // Print Report
     console.log("\n" + "=".repeat(90));
@@ -251,7 +249,7 @@ async function runAnalysis(filesList, timeframeName, adminCosts = null) {
     const cacheHitRate = totalInput > 0 ? (totalCached / totalInput * 100) : 0;
 
     console.log("\n[GLOBAL SUMMARY]");
-    console.log(`  Sessions Analyzed   : ${filesList.length}`);
+    console.log(`  Sessions Analyzed   : ${sessionsAnalyzed}`);
     console.log(`  Total LLM Calls     : ${totalTurns.toLocaleString()}`);
     console.log(`  Total Input Tokens  : ${totalInput.toLocaleString()}`);
     console.log(`  Total Cached Tokens : ${totalCached.toLocaleString()} (Cache Hit Rate: ${cacheHitRate.toFixed(2)}%)`);
@@ -269,21 +267,30 @@ async function runAnalysis(filesList, timeframeName, adminCosts = null) {
         const s = modelStats[model];
         const credits = s.credits;
         totalStdCredits += credits;
+        let displayCredits = credits.toFixed(2);
+        if (s.unpriced === s.turns) displayCredits = 'N/A';
+        else if (s.unpriced) displayCredits += ' (partial)';
 
-        console.log(`${model.padEnd(18)} | ${s.turns.toString().padEnd(6)} | ${s.input.toLocaleString().padEnd(14)} | ${s.cached.toLocaleString().padEnd(14)} | ${s.output.toLocaleString().padEnd(12)} | ${credits.toFixed(2).padEnd(12)}`);
+        console.log(`${model.padEnd(18)} | ${s.turns.toString().padEnd(6)} | ${s.input.toLocaleString().padEnd(14)} | ${s.cached.toLocaleString().padEnd(14)} | ${s.output.toLocaleString().padEnd(12)} | ${displayCredits.padEnd(12)}`);
     }
 
     console.log("-".repeat(90));
     console.log(`${'TOTAL'.padEnd(18)} | ${totalTurns.toString().padEnd(6)} | ${totalInput.toLocaleString().padEnd(14)} | ${totalCached.toLocaleString().padEnd(14)} | ${totalOutput.toLocaleString().padEnd(12)} | ${totalStdCredits.toFixed(2).padEnd(12)}`);
 
+    if (unpricedTurns) {
+        console.log(`Partial credit total: no published rate in the catalog for ${unpricedTurns} call(s). Their tokens are included.`);
+    }
+
     // 3. Fast Mode Analysis
     console.log("\n" + "-".repeat(90));
     console.log("[FAST MODE ANALYSIS - DYNAMIC DETECTION]");
     console.log("By default, the Rate Card assumes Standard billing tier (1.0x).");
-    console.log("If you run tasks in 'Fast Mode', OpenAI applies a 2.0x multiplier to credits for:");
-    console.log("  - GPT-6.1 Sol, GPT-6 Astra, GPT-6 Sol, and GPT-6 Luna");
-    console.log("Ultrafast GPT-6 Astra is 6.0x, but cannot be inferred from token logs alone.");
+    const fastModels = Object.keys(PRICING_HISTORY).filter(key => PRICING_HISTORY[key].some(rate => rate.fastMultiplier));
+    console.log(`Fast mode usually costs 2x Standard on purchased credits for ${fastModels.join(', ')}.`);
+    console.log(`Business Standard/Premium seats pay 1x for eligible Fast usage from 2026-11-24 through 2026-12-31 (${businessSeat ? 'applied' : 'use --business-seat for those seats'}).`);
+    console.log("Ultrafast is outside Fast inference. On purchased credits GPT-6 Astra and GPT-6.1 Sol cost 6x. GPT-6.2 Astra/Sol cost 3x through 2027-02-28, then 6x (Pacific time).");
 
+    const partialLabel = unpricedTurns ? " (partial)" : "";
     let totalAddedCredits = 0.0;
 
     if (adminCosts && Object.keys(adminCosts).length > 0) {
@@ -293,22 +300,23 @@ async function runAnalysis(filesList, timeframeName, adminCosts = null) {
             const targetBilling = adminCosts[day];
             const dayFiles = fileStats.filter(f => f.day === day);
             if (dayFiles.length === 0) continue;
+            if (dayFiles.some(file => file.unpriced)) {
+                console.log(`   - ${day}: incomplete Standard pricing. Fast inference skipped.`);
+                continue;
+            }
 
             const dayStdSum = dayFiles.reduce((sum, f) => sum + f.credits_std, 0);
             const targetDiff = targetBilling - dayStdSum;
 
-            if (Math.abs(targetDiff) > 0.5) {
+            if (targetDiff < -0.5) {
+                console.log(`   - ${day}: billing is below the Standard estimate. Fast inference skipped.`);
+            } else if (targetDiff > 0.5) {
                 console.log(`\n[>] Detecting Fast Mode sessions for ${day}:`);
                 console.log(`   Target billing: ${targetBilling.toFixed(2)} credits | Standard cost: ${dayStdSum.toFixed(2)} credits | Diff to explain: ${targetDiff > 0 ? '+' : ''}${targetDiff.toFixed(2)}`);
 
                 // Subset-sum DP solver
                 const roundedFiles = dayFiles
-                    .map((f, idx) => ({
-                        idx,
-                        name: f.name,
-                        multiplier: FAST_MODE_MULTIPLIERS[f.model] || 1.0,
-                        val: Math.round(f.credits_std * ((FAST_MODE_MULTIPLIERS[f.model] || 1.0) - 1.0) * 10) / 10
-                    }))
+                    .map((f, idx) => ({ idx, val: Math.round(f.premium * 10) / 10 }))
                     .filter(f => f.val > 0);
                 const targetRounded = Math.round(targetDiff * 10) / 10;
 
@@ -339,27 +347,26 @@ async function runAnalysis(filesList, timeframeName, adminCosts = null) {
                     }
                 }
 
-                if (minDiff < 5.0 && closestKey !== null) {
+                if (minDiff < 5.0 && closestKey > 0) {
                     const fastIndices = dp[closestKey];
-                    console.log(`   Successfully identified ${fastIndices.length} session(s) as having eligible Fast Mode active:`);
+                    console.log(`   Possible Fast surcharge for ${fastIndices.length} session(s):`);
                     for (const idx of fastIndices) {
                         const f = dayFiles[idx];
-                        const multiplier = FAST_MODE_MULTIPLIERS[f.model] || 1.0;
-                        console.log(`     - ${f.name} [${f.model}] (Standard: ${f.credits_std.toFixed(2)} -> Fast: ${(f.credits_std * multiplier).toFixed(2)})`);
-                        totalAddedCredits += f.credits_std * (multiplier - 1.0);
+                        console.log(`     - ${f.name} [${[...f.models].join(', ')}] (Standard: ${f.credits_std.toFixed(2)} -> Fast: ${(f.credits_std + f.premium).toFixed(2)})`);
+                        totalAddedCredits += f.premium;
                     }
                 } else {
                     console.log(`   [Error] Could not find a mathematically plausible combination of Fast Mode sessions to explain this difference.`);
                     console.log(`      (Closest match difference: ${minDiff.toFixed(2)} credits)`);
                 }
             } else {
-                console.log(`   - ${day}: Matches Standard tier perfectly (${dayStdSum.toFixed(2)} credits).`);
+                console.log(`   - ${day}: Consistent with Standard pricing (${dayStdSum.toFixed(2)} credits).`);
             }
         }
         const adjustedTotalCredits = totalStdCredits + totalAddedCredits;
-        console.log(`\nAdjusted Total Credits (Standard + Detected Fast Mode) : ${adjustedTotalCredits.toFixed(2)} credits`);
+        console.log(`\nAdjusted Total Credits (Standard + possible Fast premium) : ${adjustedTotalCredits.toFixed(2)} credits${partialLabel}`);
     } else {
-        console.log(`\nAdjusted Total Credits (Standard Billing Tier)         : ${totalStdCredits.toFixed(2)} credits`);
+        console.log(`\nAdjusted Total Credits (Standard Billing Tier)         : ${totalStdCredits.toFixed(2)} credits${partialLabel}`);
         console.log("(Provide daily admin billing values via --admin-costs to detect Fast mode sessions.)");
     }
 
@@ -369,30 +376,27 @@ async function runAnalysis(filesList, timeframeName, adminCosts = null) {
 /**
  * Computes simple totals (tokens and standard credits) for a list of files
  */
-async function getTotalsForFiles(filesList) {
+async function getTotalsForFiles(filesList, period = null) {
     let totalTokens = 0;
     let totalStdCredits = 0;
+    let unpricedTurns = 0;
 
-    for (const fileObj of filesList) {
-        const fileResult = await processFile(fileObj.path, fileObj.mtimeMs);
+    for (const fileObj of filesForPeriod(filesList, period)) {
+        const fileResult = await processFile(fileObj.path, fileObj.mtimeMs, period);
         for (const d of fileResult.deltas) {
             totalTokens += d.total;
-            const rates = getRatesForModelAndDate(d.model, d.day);
-            const uncachedDelta = d.input - d.cached;
-            const deltaCredits = (
-                uncachedDelta * rates.input +
-                d.cached * rates.cached +
-                d.output * rates.output
-            ) / 1000000.0;
-            totalStdCredits += deltaCredits;
+            const credits = standardCredits(d, getRatesForModelAndDate(d.model, d.day));
+            if (credits === null) unpricedTurns++;
+            else totalStdCredits += credits;
         }
     }
 
-    return { tokens: totalTokens, credits: totalStdCredits };
+    return { tokens: totalTokens, credits: totalStdCredits, unpricedTurns };
 }
 
 module.exports = {
     getJsonlFiles,
+    formatDate,
     getFileDay,
     processFile,
     runAnalysis,

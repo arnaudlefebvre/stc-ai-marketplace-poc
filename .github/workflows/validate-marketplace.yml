@@ -21,5 +21,9 @@ jobs:
         run: python scripts/validate_marketplace.py
       - name: Smoke-test bundled CLI
         run: python scripts/test_codex_tokens_plugin.py
+      # @ai-assisted @risk:LOW - Run the credit estimates on synthetic sessions.
+      - name: Test Codex credit estimates
+        working-directory: plugins/codex-tokens/skills/codex-tokens/cli
+        run: npm test
       - name: Test installer scenarios
         run: node scripts/test_codex_tokens_installer.js
