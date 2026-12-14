@@ -42,17 +42,22 @@ function fixture(t) {
         return { path: file, mtimeMs: mtime.getTime() };
     }
 
-    function report(...args) {
+    function invoke(args, input = '') {
         const init = "const dir = process.argv.splice(1,1)[0]; require('node:os').homedir = () => dir; require(process.argv[1]);";
         const result = spawnSync(process.execPath, ['-e', init, dir, cli, ...args], {
-            cwd: dir, encoding: 'utf8', env: { ...process.env, TZ: 'UTC' }
+            cwd: dir, input, encoding: 'utf8', timeout: 8000,
+            env: { ...process.env, CODEX_HOME: path.join(dir, '.codex'), CODEX_THREAD_ID: '', TZ: 'UTC' }
         });
         assert.ifError(result.error);
         assert.equal(result.status, 0, result.stderr);
         return result.stdout;
     }
 
-    return { session, report };
+    function stop(event) {
+        return JSON.parse(invoke(['--hook', 'Stop'], JSON.stringify(event))).systemMessage;
+    }
+
+    return { session, report: (...args) => invoke(args), stop };
 }
 
 test('published Standard rates price uncached input, cache reads and output separately', async t => {
@@ -174,4 +179,44 @@ test('historical rates are ordered, non-overlapping and preserve the original ta
     assert.equal(catalog['gpt-5.6-sol'][1].output, 500);
     assert.equal(catalog['gpt-6-astra-law'][0].input, 312.5);
     assert.equal(catalog['gpt-5.5-cyber'][0].input, 500);
+});
+
+// @ai-assisted @risk:LOW — Check the actual Stop hook input when sessions overlap.
+test('Stop follows the requested transcript even when a free auto-review is newer', t => {
+    const { session, stop } = fixture(t);
+    const astra = session('astra', '2026-12-14', [
+        { model: 'gpt-6.2-astra', timestamp: '2026-12-14T08:00:00Z', input: 10000, cached: 5000, output: 1000 }
+    ]);
+    session('review', '2026-12-14', [{ model: 'codex-auto-review' }]);
+    assert.match(stop({ transcript_path: astra.path, session_id: 'astra' }), /2\.05 crédits/);
+});
+
+test('Stop resolves the session id or reports unavailable counters without borrowing a different session', t => {
+    const { session, stop } = fixture(t);
+    session('rollout-2026-12-12T10-00-00-abc', '2026-12-12', [{ model: 'gpt-6.2-astra' }]);
+    session('newest', '2026-12-14', [{ model: 'gpt-6.2-sol' }]);
+    assert.match(stop({ transcript_path: null, session_id: 'abc' }), /200\.00 crédits/);
+    assert.match(stop({ session_id: 'unknown' }), /indisponible/i);
+    const empty = session('empty', '2026-12-14', [{ model: 'gpt-6.2-astra', input: 0 }]);
+    assert.match(stop({ transcript_path: empty.path }), /indisponible/i);
+});
+
+test('GPT-6.3 Astra uses its launch date, cache rate, output rate and Fast eligibility', t => {
+    const { session, stop, report } = fixture(t);
+    const file = session('astra', '2026-12-11', [
+        { model: 'gpt-6.3-astra', input: 10000, cached: 5000, output: 1000 }
+    ]);
+    assert.match(stop({ transcript_path: file.path }), /2\.05 crédits/);
+    assert.match(report('current', '-a', '2026-12-11:4.10'), /Standard: 2\.05 -> Fast: 4\.10/);
+    assert.doesNotMatch(report('current', '--business-seat', '-a', '2026-12-11:4.10'), /Possible Fast surcharge/);
+    const early = session('early', '2026-12-10', [{ model: 'gpt-6.3-astra' }]);
+    assert.match(stop({ transcript_path: early.path }), /sans tarif/);
+});
+
+test('Stop distinguishes missing rates, tiny positive amounts and free auto-review', t => {
+    const { session, stop } = fixture(t);
+    const message = model => stop({ transcript_path: session('one', '2026-12-14', [{ model, input: 1 }]).path });
+    assert.doesNotMatch(message('unknown-model'), /0\.00 crédits/);
+    assert.match(message('gpt-6.2-astra'), /< 0\.01 crédit/);
+    assert.match(message('codex-auto-review'), /0\.00 crédits/);
 });

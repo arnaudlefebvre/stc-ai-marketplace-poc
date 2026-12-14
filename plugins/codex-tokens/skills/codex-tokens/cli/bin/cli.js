@@ -8,13 +8,71 @@ const path = require('path');
 const os = require('os');
 const { getJsonlFiles, formatDate, processFile, runAnalysis, getTotalsForFiles } = require('../lib/analyzer');
 
-// Default Sessions Directory
-const DEFAULT_SESSIONS_DIR = path.join(os.homedir(), '.codex', 'sessions');
+const CODEX_DIR = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+const DEFAULT_SESSIONS_DIR = path.join(CODEX_DIR, 'sessions');
 
 // @ai-assisted @risk:LOW — Hook and brief reports distinguish free usage from a missing rate.
 function formatCredits(stats) {
-    const amount = stats.credits.toFixed(2) + ' crédits au tarif Standard';
+    if (stats.unpricedTurns && stats.credits === 0) {
+        return `crédits indéterminés (${stats.unpricedTurns} appel(s) sans tarif)`;
+    }
+    const value = stats.credits > 0 && stats.credits < 0.005 ? '< 0.01' : stats.credits.toFixed(2);
+    const amount = value + ' crédits au tarif Standard';
     return stats.unpricedTurns ? amount + ' (partiel, ' + stats.unpricedTurns + ' appel(s) sans tarif)' : amount;
+}
+
+// @ai-assisted @risk:MED — A newer transcript may belong to a parallel agent or a free auto-review.
+async function readStopEvent() {
+    if (process.stdin.isTTY) return null;
+    process.stdin.setEncoding('utf8');
+    let input = '';
+    for await (const chunk of process.stdin) input += chunk;
+    if (!input.trim()) return null;
+    try {
+        return JSON.parse(input) ?? {};
+    } catch {
+        return {};
+    }
+}
+
+async function latestActiveSession(files) {
+    files.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    for (const file of files) {
+        const session = await processFile(file.path, file.mtimeMs);
+        if (session.deltas.length) return file;
+    }
+    return files[0];
+}
+
+async function stopSession(event, sessionsDir) {
+    const transcript = event?.transcript_path;
+    if (typeof transcript === 'string' && path.isAbsolute(transcript) && transcript.endsWith('.jsonl')) {
+        const stat = fs.statSync(transcript, { throwIfNoEntry: false });
+        if (stat?.isFile()) return { path: transcript, mtimeMs: stat.mtimeMs };
+    }
+
+    const id = event?.session_id || process.env.CODEX_THREAD_ID;
+    if (event && !id) return null;
+    if (!fs.existsSync(sessionsDir)) return null;
+    const files = getJsonlFiles(sessionsDir);
+    if (!id) return latestActiveSession(files); // Manual --hook Stop without Codex input.
+    return files.find(file => file.name === `${id}.jsonl` || file.name.endsWith(`-${id}.jsonl`));
+}
+
+async function reportStop(sessionsDir) {
+    let systemMessage = 'Consommation de la session indisponible.';
+    try {
+        const file = await stopSession(await readStopEvent(), sessionsDir);
+        if (file) {
+            const stats = await getTotalsForFiles([file]);
+            if (stats.tokens > 0) {
+                systemMessage = `Consommation session : ${stats.tokens.toLocaleString()} tokens, ${formatCredits(stats)}. Utilisez la commande codex-tokens dans votre terminal ou le skill $codex-tokens pour plus d'infos.`;
+            }
+        }
+    } catch (error) {
+        if (!['ENOENT', 'EACCES', 'EPERM', 'EBUSY'].includes(error.code)) throw error;
+    }
+    console.log(JSON.stringify({ continue: true, suppressOutput: false, systemMessage }));
 }
 
 /**
@@ -63,6 +121,11 @@ async function main() {
         return;
     }
 
+    if (hookEventName === 'Stop') {
+        await reportStop(sessionsDir);
+        return;
+    }
+
     if (hookMode || cliBriefMode) {
         // Find session files
         if (!fs.existsSync(sessionsDir)) {
@@ -83,43 +146,24 @@ async function main() {
             return;
         }
 
-        // 1. Session: find the current or last active session
-        allFiles.sort((a, b) => b.mtimeMs - a.mtimeMs);
-        let sessionToAnalyze = allFiles[0];
-        const checkResult = await processFile(sessionToAnalyze.path, sessionToAnalyze.mtimeMs);
-        if (checkResult.deltas.length === 0 && allFiles.length > 1) {
-            for (let i = 1; i < allFiles.length; i++) {
-                const testResult = await processFile(allFiles[i].path, allFiles[i].mtimeMs);
-                if (testResult.deltas.length > 0) {
-                    sessionToAnalyze = allFiles[i];
-                    break;
-                }
-            }
-        }
+        const sessionToAnalyze = await latestActiveSession(allFiles);
         const sessionStats = await getTotalsForFiles([sessionToAnalyze]);
-        
-        let message = "";
-        if (hookEventName === "Stop") {
-            // For Stop event, display ONLY current session statistics to keep it fast and uncluttered
-            message = `Consommation session : ${sessionStats.tokens.toLocaleString()} tokens, ${formatCredits(sessionStats)}. Utilisez la commande codex-tokens dans votre terminal ou le skill $codex-tokens pour plus d'infos.`;
-        } else {
-            // 2. Week: filter and get totals
-            const today = new Date();
-            const todayStr = formatDate(today);
-            const dayOfWeek = today.getDay();
-            const diffToMonday = dayOfWeek === 0 ? 6 : dayOfWeek - 1;
-            const monday = new Date(today);
-            monday.setDate(today.getDate() - diffToMonday);
-            const startOfWeek = formatDate(monday);
-            const weekStats = await getTotalsForFiles(allFiles, { start: startOfWeek, end: todayStr });
 
-            // 3. Month: filter and get totals
-            const startOfMonth = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-01`;
-            const monthStats = await getTotalsForFiles(allFiles, { start: startOfMonth, end: todayStr });
+        // 2. Week: filter and get totals
+        const today = new Date();
+        const todayStr = formatDate(today);
+        const dayOfWeek = today.getDay();
+        const diffToMonday = dayOfWeek === 0 ? 6 : dayOfWeek - 1;
+        const monday = new Date(today);
+        monday.setDate(today.getDate() - diffToMonday);
+        const startOfWeek = formatDate(monday);
+        const weekStats = await getTotalsForFiles(allFiles, { start: startOfWeek, end: todayStr });
 
-            // Formulate the beautiful, clean single line message!
-            message = `session : ${sessionStats.tokens.toLocaleString()} tokens, ${formatCredits(sessionStats)} | cette semaine : ${weekStats.tokens.toLocaleString()} tokens, ${formatCredits(weekStats)} | ce mois-ci : ${monthStats.tokens.toLocaleString()} tokens, ${formatCredits(monthStats)}. Utilisez la commande codex-tokens dans votre terminal ou le skill $codex-tokens pour plus d'infos.`;
-        }
+        // 3. Month: filter and get totals
+        const startOfMonth = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-01`;
+        const monthStats = await getTotalsForFiles(allFiles, { start: startOfMonth, end: todayStr });
+
+        const message = `session : ${sessionStats.tokens.toLocaleString()} tokens, ${formatCredits(sessionStats)} | cette semaine : ${weekStats.tokens.toLocaleString()} tokens, ${formatCredits(weekStats)} | ce mois-ci : ${monthStats.tokens.toLocaleString()} tokens, ${formatCredits(monthStats)}. Utilisez la commande codex-tokens dans votre terminal ou le skill $codex-tokens pour plus d'infos.`;
 
         if (cliBriefMode) {
             console.log(message);
@@ -208,22 +252,7 @@ async function main() {
 
         switch (command) {
             case 'current': {
-                // Sort by mtimeMs descending to find the current active session log
-                allFiles.sort((a, b) => b.mtimeMs - a.mtimeMs);
-                let sessionToAnalyze = allFiles[0];
-                
-                // If the current session is empty (just launched or /new), fall back to the most recent active session
-                const checkResult = await processFile(sessionToAnalyze.path, sessionToAnalyze.mtimeMs);
-                if (checkResult.deltas.length === 0 && allFiles.length > 1) {
-                    for (let i = 1; i < allFiles.length; i++) {
-                        const testResult = await processFile(allFiles[i].path, allFiles[i].mtimeMs);
-                        if (testResult.deltas.length > 0) {
-                            sessionToAnalyze = allFiles[i];
-                            break;
-                        }
-                    }
-                }
-                
+                const sessionToAnalyze = await latestActiveSession(allFiles);
                 await runAnalysis([sessionToAnalyze], `Active Session (${sessionToAnalyze.name})`, adminCosts, { businessSeat });
                 break;
             }

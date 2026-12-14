@@ -1,6 +1,6 @@
 {
   "name": "codex-tokens-cli",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "A premium Node.js CLI tool to analyze Codex token and credit consumption.",
   "main": "lib/analyzer.js",
   "bin": {
